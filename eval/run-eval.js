@@ -129,7 +129,40 @@ async function evalProvider(name, cases, callFn, agentsOverride) {
 
 function pct(v) { return `${(v * 100).toFixed(1)}%`; }
 
+function parseCliGates(argv) {
+  const gates = { minF1: null, minPrecision: null, minRecall: null, maxParseErrors: null };
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--min-f1' && argv[i + 1]) gates.minF1 = Number(argv[++i]);
+    else if (argv[i] === '--min-precision' && argv[i + 1]) gates.minPrecision = Number(argv[++i]);
+    else if (argv[i] === '--min-recall' && argv[i + 1]) gates.minRecall = Number(argv[++i]);
+    else if (argv[i] === '--max-parse-errors' && argv[i + 1]) gates.maxParseErrors = Number(argv[++i]);
+  }
+  return gates;
+}
+
+function checkRegressionGates(rows, gates) {
+  const failures = [];
+  for (const r of rows) {
+    if (r.isAblation) continue;
+    const s = r.s;
+    if (gates.minF1 !== null && s.f1 < gates.minF1) {
+      failures.push(`${r.label}: F1 ${pct(s.f1)} < ${pct(gates.minF1)}`);
+    }
+    if (gates.minPrecision !== null && s.precision < gates.minPrecision) {
+      failures.push(`${r.label}: Precision ${pct(s.precision)} < ${pct(gates.minPrecision)}`);
+    }
+    if (gates.minRecall !== null && s.recall < gates.minRecall) {
+      failures.push(`${r.label}: Recall ${pct(s.recall)} < ${pct(gates.minRecall)}`);
+    }
+    if (gates.maxParseErrors !== null && s.parseErrors > gates.maxParseErrors) {
+      failures.push(`${r.label}: parseErrors ${s.parseErrors} > ${gates.maxParseErrors}`);
+    }
+  }
+  return failures;
+}
+
 async function main() {
+  const gates = parseCliGates(process.argv.slice(2));
   const cases = JSON.parse(fs.readFileSync(path.join(__dirname, 'cases.json'), 'utf8'));
   const anthropicKey = process.env.ANTHROPIC_API_KEY;
   const geminiKey = process.env.GEMINI_API_KEY;
@@ -140,19 +173,19 @@ async function main() {
   if (anthropicKey) {
     claudeModel = await resolveClaudeModel(anthropicKey);
     const claudeRes = await evalProvider('claude', cases, (p) => callClaude(p, claudeModel, anthropicKey));
-    rows.push({ label: `Claude (${claudeModel})`, s: claudeRes.summary, res: claudeRes.results });
+    rows.push({ label: `Claude (${claudeModel})`, s: claudeRes.summary, res: claudeRes.results, isAblation: false });
 
     // Rule-change experiment: remove the console.log convention from AGENTS.md.
     const baseAgents = fs.readFileSync(path.join(ROOT, 'AGENTS.md'), 'utf8');
     const strippedAgents = baseAgents.replace(/^.*console\.log.*\n?/gm, '');
     const expRes = await evalProvider('claude-no-console-rule', cases, (p) => callClaude(p, claudeModel, anthropicKey), strippedAgents);
-    rows.push({ label: `Claude without console.log rule`, s: expRes.summary, res: expRes.results });
+    rows.push({ label: `Claude without console.log rule`, s: expRes.summary, res: expRes.results, isAblation: true });
   }
 
   if (geminiKey) {
     const geminiModel = await resolveGeminiModel(geminiKey);
     const geminiRes = await evalProvider('gemini', cases, (p) => callGemini(p, geminiModel, geminiKey));
-    rows.push({ label: `Gemini (${geminiModel})`, s: geminiRes.summary, res: geminiRes.results });
+    rows.push({ label: `Gemini (${geminiModel})`, s: geminiRes.summary, res: geminiRes.results, isAblation: false });
   }
 
   if (rows.length === 0) {
@@ -161,7 +194,7 @@ async function main() {
   }
 
   const lines = [
-    '# Step 10 Eval Report',
+    '# Eval Benchmark Report',
     '',
     `Cases: ${cases.length} (${cases.filter((c) => c.expected.length > 0).length} seeded bugs, ${cases.filter((c) => c.expected.length === 0).length} clean)`,
     '',
@@ -181,12 +214,26 @@ async function main() {
     lines.push(`- **${r.label}**: ${misses.length === 0 ? '10/10 exact' : misses.map((m) => `${m.id}(tp=${m.tp},fp=${m.fp},fn=${m.fn})`).join(', ')}`);
   }
 
+  const gateFailures = checkRegressionGates(rows, gates);
+  if (gateFailures.length > 0) {
+    lines.push('', '## Regression Gate Failures', ...gateFailures.map((f) => `- ${f}`));
+  }
+
   const report = lines.join('\n');
   fs.writeFileSync(path.join(process.cwd(), 'eval-report.md'), report);
   console.log(report);
+
+  if (gateFailures.length > 0) {
+    console.error(`Eval regression gate failed:\n${gateFailures.join('\n')}`);
+    process.exit(1);
+  }
 }
 
-main().catch((e) => {
-  console.error(e);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((e) => {
+    console.error(e);
+    process.exit(1);
+  });
+}
+
+module.exports = { parseCliGates, checkRegressionGates };

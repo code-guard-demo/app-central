@@ -188,3 +188,58 @@ test('renderSticky includes decision line when provided', () => {
   const out = lib.renderSticky({ header: '[h]', summary: 'ok', inlineCount: 0, rest: [], dropped: 0, decision });
   assert.ok(out.includes('**Decision:** `ESCALATE` (confidence: 50% — diff truncated (> max_diff_lines)) — cc @org/reviewer-oncall'));
 });
+
+test('mergeFindings deduplicates findings and uses conservative min confidence', () => {
+  const merged = lib.mergeFindings([
+    {
+      ok: true,
+      summary: 'Chunk 1 bug.',
+      confidence: 92,
+      dropped: 1,
+      findings: [{ file: 'a.js', line: 5, severity: 'BLOCKER', message: 'Null deref.' }],
+    },
+    {
+      ok: true,
+      summary: 'Chunk 2 clean.',
+      confidence: 70,
+      dropped: 0,
+      findings: [
+        { file: 'a.js', line: 5, severity: 'BLOCKER', message: 'Null deref.' },
+        { file: 'b.js', line: 12, severity: 'NIT', message: 'Unused var.' },
+      ],
+    },
+  ]);
+  assert.strictEqual(merged.ok, true);
+  assert.strictEqual(merged.confidence, 70);
+  assert.strictEqual(merged.dropped, 1);
+  assert.strictEqual(merged.findings.length, 2);
+});
+
+test('mergeConsensusFindings tags corroborated issues and filters uncorroborated NITs', () => {
+  const primary = {
+    ok: true,
+    summary: 'Found issue.',
+    confidence: 85,
+    dropped: 0,
+    findings: [
+      { file: 'db.sql', line: 10, severity: 'WARNING', message: 'Locking migration.' },
+      { file: 'ui.tsx', line: 4, severity: 'NIT', message: 'Minor style.' },
+    ],
+  };
+  const secondary = {
+    ok: true,
+    summary: 'Found blocker.',
+    confidence: 60,
+    dropped: 0,
+    findings: [
+      { file: 'db.sql', line: 11, severity: 'BLOCKER', message: 'Full table lock.' },
+      { file: 'api.js', line: 20, severity: 'WARNING', message: 'Missing await.' },
+    ],
+  };
+  const merged = lib.mergeConsensusFindings(primary, secondary);
+  assert.strictEqual(merged.confidence, 60);
+  assert.strictEqual(merged.findings.length, 2);
+  assert.strictEqual(merged.findings[0].severity, 'BLOCKER');
+  assert.ok(merged.findings[0].message.startsWith('[consensus] '));
+  assert.strictEqual(merged.findings[1].file, 'api.js');
+});

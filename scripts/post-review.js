@@ -14,6 +14,9 @@ const {
   SCORE_THRESHOLD = '80',
   ESCALATION_TAG = '@org/reviewer-oncall',
   DB_ESCALATION_TAG = '@org/db-admins',
+  PROVIDER = '',
+  SECRET_BLOCKED = 'false',
+  TELEMETRY_OUT = '',
 } = process.env;
 const API = 'https://api.github.com';
 
@@ -93,6 +96,31 @@ async function main() {
     escalationTag: ESCALATION_TAG,
     dbEscalationTag: DB_ESCALATION_TAG,
   });
+
+  const telemetry = {
+    repo: REPO || '',
+    prNumber: Number(PR_NUMBER) || 0,
+    headSha: HEAD_SHA || '',
+    provider: PROVIDER || '',
+    action: decision.action,
+    rawConfidence: decision.rawConfidence,
+    effectiveConfidence: decision.effectiveConfidence,
+    threshold: decision.threshold,
+    findingsCount: parsed.findings.length,
+    touchesDb: TOUCHES_DB === 'true',
+    truncated: DIFF_TRUNCATED === 'true',
+    secretBlocked: SECRET_BLOCKED === 'true',
+    timestamp: new Date().toISOString(),
+  };
+  if (TELEMETRY_OUT) {
+    fs.writeFileSync(TELEMETRY_OUT, JSON.stringify(telemetry, null, 2));
+  }
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    fs.appendFileSync(
+      process.env.GITHUB_STEP_SUMMARY,
+      `\n### code-guard Decision\n- Action: \`${decision.action}\` (${decision.effectiveConfidence}% vs threshold ${decision.threshold}%)\n- Findings: ${parsed.findings.length} | DB: ${telemetry.touchesDb} | Truncated: ${telemetry.truncated} | Secret blocked: ${telemetry.secretBlocked}\n`
+    );
+  }
 
   if (decision.action === 'AUTO_MERGE') {
     if (!DRY_RUN) {

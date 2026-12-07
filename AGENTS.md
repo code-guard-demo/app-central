@@ -24,7 +24,7 @@ Write ONLY a JSON object (no prose, no code fences) to `findings.json`:
   ]
 }
 ```
-- `line` is the line number in the NEW version of the file, ideally a changed line.
+- `line` is the line number in the NEW version of the file, ideally a changed line. When diff lines are prefixed with `[L<number>]`, always use that exact `<number>` (do not count unified-diff header lines).
 - `confidence` is an integer `0–100` estimating safety to auto-merge without human review: use `85–100` when there are no `BLOCKER`/`WARNING` findings and the change is small, clear, and safe; use `0–80` when anything is uncertain, ambiguous, architectural/high-risk, or has warnings/blockers.
 - If there are no findings, use `"findings": []`, `"confidence": 95` (when clearly safe), and `"summary": "No issues found."`.
 

@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { isIgnoredPath, filterDiff } = require('../filter-diff');
+const { isIgnoredPath, scanSecrets, annotateDiff, chunkDiff, filterDiff } = require('../filter-diff');
 
 test('isIgnoredPath matches lockfiles, minified, dist, and generated files', () => {
   assert.ok(isIgnoredPath('package-lock.json'));
@@ -35,4 +35,59 @@ test('filterDiff returns empty note when under limit with no ignored files', () 
   assert.strictEqual(res.truncated, false);
   assert.deepStrictEqual(res.ignored, []);
   assert.strictEqual(res.note, '');
+});
+
+test('scanSecrets detects added secrets, masks previews, and ignores removals/placeholders', () => {
+  const diff = [
+    'diff --git a/src/config.js b/src/config.js',
+    '--- a/src/config.js',
+    '+++ b/src/config.js',
+    '@@ -1,3 +1,4 @@',
+    ' const ok = true;',
+    '-const oldKey = "AKIAIOSFODNN7EXAMPLE";',
+    '+const awsKey = "AKIAIOSFODNN7EXAMPLE";',
+    '+const devPass = "changeme_placeholder_123";',
+  ].join('\n');
+
+  const hits = scanSecrets(diff);
+  assert.strictEqual(hits.length, 1);
+  assert.strictEqual(hits[0].file, 'src/config.js');
+  assert.strictEqual(hits[0].line, 2);
+  assert.strictEqual(hits[0].rule, 'AWS Access Key');
+  assert.ok(!hits[0].maskedPreview.includes('IOSFODNN7'));
+});
+
+test('annotateDiff prefixes new-file line numbers and [DEL] markers', () => {
+  const diff = [
+    'diff --git a/sum.js b/sum.js',
+    '--- a/sum.js',
+    '+++ b/sum.js',
+    '@@ -1,3 +10,3 @@',
+    ' line10',
+    '-removed',
+    '+added11',
+    ' line12',
+  ].join('\n');
+
+  const annotated = annotateDiff(diff);
+  assert.ok(annotated.includes('[L10]  line10'));
+  assert.ok(annotated.includes('[DEL] -removed'));
+  assert.ok(annotated.includes('[L11] +added11'));
+  assert.ok(annotated.includes('[L12]  line12'));
+});
+
+test('chunkDiff splits multi-file diffs cleanly within chunk limits', () => {
+  const mkFile = (name, lines) =>
+    `diff --git a/${name} b/${name}\n--- /dev/null\n+++ b/${name}\n@@ -0,0 +1,${lines} @@\n` +
+    Array.from({ length: lines }, (_, i) => `+const v${i} = ${i};`).join('\n') + '\n';
+  const raw = mkFile('a.js', 20) + mkFile('b.js', 20) + mkFile('c.js', 20);
+
+  const res = chunkDiff(raw, 30, 4, { annotate: true });
+  assert.strictEqual(res.truncated, false);
+  assert.strictEqual(res.chunks.length, 3);
+  assert.ok(res.chunks[0].includes('[L1] +const v0 = 0;'));
+
+  const capped = chunkDiff(raw, 30, 2);
+  assert.strictEqual(capped.truncated, true);
+  assert.strictEqual(capped.chunks.length, 2);
 });

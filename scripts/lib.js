@@ -191,8 +191,90 @@ function renderInline(f) {
   return `${INLINE_MARKER}\n${formatFinding(f).replace(/^\*\*\[/, '**[')}`;
 }
 
+/**
+ * Merges parsed findings from multiple diff chunks, deduplicating findings on the
+ * same file/line/severity and taking the conservative minimum confidence.
+ */
+function mergeFindings(parsedList) {
+  const valid = (parsedList || []).filter((p) => p && p.ok);
+  if (valid.length === 0) {
+    return { ok: false, error: 'no valid chunk outputs', findings: [], dropped: 0 };
+  }
+
+  const seen = new Map();
+  let dropped = 0;
+  let minConfidence = 100;
+  const summaries = [];
+
+  for (const p of valid) {
+    dropped += p.dropped || 0;
+    if (typeof p.confidence === 'number') minConfidence = Math.min(minConfidence, p.confidence);
+    if (p.summary && p.summary !== 'No issues found.' && !summaries.includes(p.summary)) {
+      summaries.push(p.summary);
+    }
+    for (const f of p.findings || []) {
+      const key = `${f.file}:${f.line}:${f.severity}`;
+      if (!seen.has(key) && seen.size < MAX_FINDINGS) {
+        seen.set(key, f);
+      } else if (!seen.has(key)) {
+        dropped++;
+      }
+    }
+  }
+
+  const findings = [...seen.values()].sort(
+    (a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity)
+  );
+  const summary = summaries.length > 0 ? summaries.join(' ') : 'No issues found.';
+  return { ok: true, summary, confidence: minConfidence, findings, dropped };
+}
+
+/**
+ * Combines primary and secondary provider reviews for dual-model consensus:
+ * keeps corroborated findings (same file within ±2 lines) annotated with `[consensus]`,
+ * preserves single-model BLOCKER/WARNING findings conservatively, and takes min confidence.
+ */
+function mergeConsensusFindings(primary, secondary, lineTolerance = 2) {
+  if (!primary || !primary.ok) return secondary || { ok: false, error: 'both providers failed', findings: [], dropped: 0 };
+  if (!secondary || !secondary.ok) return primary;
+
+  const matchedSecondary = new Set();
+  const merged = [];
+
+  for (const f of primary.findings || []) {
+    const matchIdx = (secondary.findings || []).findIndex(
+      (s, i) => !matchedSecondary.has(i) && s.file === f.file && Math.abs(s.line - f.line) <= lineTolerance
+    );
+    if (matchIdx !== -1) {
+      matchedSecondary.add(matchIdx);
+      const s = secondary.findings[matchIdx];
+      const higherSev = SEVERITIES.indexOf(s.severity) < SEVERITIES.indexOf(f.severity) ? s.severity : f.severity;
+      merged.push({ ...f, severity: higherSev, message: `[consensus] ${f.message}` });
+    } else if (f.severity !== 'NIT') {
+      merged.push(f);
+    }
+  }
+
+  (secondary.findings || []).forEach((s, i) => {
+    if (!matchedSecondary.has(i) && s.severity !== 'NIT' && merged.length < MAX_FINDINGS) {
+      merged.push(s);
+    }
+  });
+
+  const findings = merged.slice(0, MAX_FINDINGS).sort(
+    (a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity)
+  );
+  const confidence = Math.min(primary.confidence ?? 50, secondary.confidence ?? 50);
+  const summary = findings.length === 0
+    ? (primary.summary || 'No issues found.')
+    : `${primary.summary} (Dual-model review: ${findings.length} finding(s).)`;
+
+  return { ok: true, summary, confidence, findings, dropped: (primary.dropped || 0) + (secondary.dropped || 0) };
+}
+
 module.exports = {
   SEVERITIES, MAX_FINDINGS, INLINE_MARKER, STICKY_MARKER,
   parseFindings, evaluateDecision, changedLines, partition,
   renderSticky, renderFallback, renderInline,
+  mergeFindings, mergeConsensusFindings,
 };
